@@ -1,0 +1,24 @@
+namespace dev.probs
+
+// stdin: raw PCM16 little-endian mono 16 kHz. stdout: one f32 little-endian probability per
+// 512-sample frame. The last partial frame is padded with zeros. Used by tools/gate0.py check.
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let raw = std.sys.Stdio.read_all_bytes(4000000000)?
+    let n = raw.len()
+    let frames = (n / 2 + 511) / 512
+    let v = silero.Vad.new()
+    let out = std.bytes.Bytes.with_capacity(frames * 4)
+    let tail: [u8; 1024] = [0; 1024]
+    for f in 0u64..frames {
+        let p: f32 = 0.0
+        if (f + 1) * 1024 <= n {
+            p = v.step_i16(raw.view_of()[f * 1024..(f + 1) * 1024])
+        } else {
+            for i in 0u64..n - f * 1024 { tail[i] = raw.view_of()[f * 1024 + i] }
+            p = v.step_i16(tail)
+        }
+        out.push_u32_le(p.to_bits())
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+    0
+}

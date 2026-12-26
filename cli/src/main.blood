@@ -1,0 +1,355 @@
+namespace cli
+
+pub const VERSION: str = "0.1.0"
+
+priv const HELP: str = """
+silero: speech detection with Silero VAD, reading audio from standard input.
+
+usage:
+  silero < audio.wav                       speech segments as JSON: [{"start": samples, "end": samples}]
+  silero --seconds < audio.wav             the same, in seconds rounded to the millisecond
+  silero --probs < audio.wav               one speech probability per 512-sample frame, one per line
+  silero --speech-only < in.wav > out.wav  a 16 kHz mono WAV of the speech only
+  ffmpeg -i x.mp3 -f s16le -ar 16000 -ac 1 - | silero --raw --stream
+                                           one JSON line per start or end, written at once
+
+input: 16-bit PCM WAV at 16 kHz or a multiple of it (every Nth sample is kept); stereo is averaged.
+--raw reads headerless 16 kHz mono 16-bit little-endian PCM.
+
+options (defaults are those of the official get_speech_timestamps):
+  --threshold P         speech starts at probability P or above (0.5)
+  --min-speech-ms N     drop segments of N ms or less (250)
+  --min-silence-ms N    end a segment after N ms of silence (100)
+  --speech-pad-ms N     pad each segment by N ms on both sides (30)
+  --max-speech-s S      cut segments longer than S seconds (no limit)
+  --version, --help
+
+--stream follows the official VADIterator: it reports a start at once and has no minimum speech
+length, so its segments can differ from file mode.
+"""
+
+@derive(Copy, Eq)
+priv enum Mode {
+    Segments
+    Probs
+    SpeechOnly
+    Stream
+}
+
+priv struct Args {
+    mode: Mode = .Segments
+    seconds: bool = false
+    raw: bool = false
+    opts: silero.Options = silero.Options {}
+    /// Non-empty: print it and exit with code 2.
+    error: str = ""
+    /// Print help or version and exit 0.
+    info: str = ""
+}
+
+priv fn value_of(a: Vec<str>, mut i: u64, flag: str, inline: str, has_inline: bool) -> Option<str> {
+    if has_inline { return .Some(inline.clone()) }
+    if i + 1 < a.len() {
+        i += 1
+        return .Some(a[i].clone())
+    }
+    .None
+}
+
+priv fn parse_args(a: Vec<str>) -> Args {
+    let r = Args {}
+    let i: u64 = 0
+    while i < a.len() {
+        let arg = a[i].clone()
+        let eq = if arg.starts_with("--") { arg.find("=") ?? 0 } else { 0 }
+        let has_inline = eq > 0
+        let flag: str = if has_inline { arg[0..eq].clone() } else { arg.clone() }
+        let inline: str = if has_inline { arg[eq + 1..arg.len()].clone() } else { "" }
+        if flag == "--help" || flag == "-h" {
+            r.info = HELP
+        } else if flag == "--version" {
+            r.info = "silero.blood $VERSION (Silero VAD ${silero.MODEL_VERSION} 16 kHz weights)\n"
+        } else if flag == "--seconds" {
+            r.seconds = true
+        } else if flag == "--probs" {
+            r.mode = .Probs
+        } else if flag == "--speech-only" {
+            r.mode = .SpeechOnly
+        } else if flag == "--stream" {
+            r.mode = .Stream
+        } else if flag == "--raw" {
+            r.raw = true
+        } else if flag == "--threshold" || flag == "--max-speech-s" {
+            let .Some(v) = value_of(a, mut i, flag, inline, has_inline) else {
+                r.error = "$flag needs a value"
+                return r
+            }
+            let x = std.num.parse_f64(v) ?? -1.0
+            if flag == "--threshold" {
+                if !(x > 0.0 && x <= 1.0) {
+                    r.error = "--threshold needs a number in (0, 1], got $v"
+                    return r
+                }
+                r.opts.threshold = x
+            } else {
+                if !(x > 0.0) {
+                    r.error = "--max-speech-s needs a positive number of seconds, got $v"
+                    return r
+                }
+                r.opts.max_speech_s = x
+            }
+        } else if flag == "--min-speech-ms" || flag == "--min-silence-ms" || flag == "--speech-pad-ms" {
+            let .Some(v) = value_of(a, mut i, flag, inline, has_inline) else {
+                r.error = "$flag needs a value"
+                return r
+            }
+            let n = std.num.parse_u64(v) ?? std.u64.MAX
+            if n > 3600000 {
+                r.error = "$flag needs a whole number of milliseconds, got $v"
+                return r
+            }
+            if flag == "--min-speech-ms" {
+                r.opts.min_speech_ms = n
+            } else if flag == "--min-silence-ms" {
+                r.opts.min_silence_ms = n
+            } else {
+                r.opts.speech_pad_ms = n
+            }
+        } else if arg.starts_with("-") && arg.len() > 1 {
+            r.error = "unknown option $arg (see silero --help)"
+            return r
+        } else {
+            r.error = "audio comes from standard input, not from a path. use: silero < $arg"
+            return r
+        }
+        i += 1
+    }
+    if r.seconds && (r.mode == .Probs || r.mode == .SpeechOnly) {
+        r.error = "--seconds works with segments and --stream only"
+    }
+    r
+}
+
+/// The state of one run over the input.
+priv struct Run {
+    args: Args
+    vad: silero.Vad
+    events: silero.Events
+    step: u64
+    pcm: [f32; 512]
+    fill: u64
+    /// Samples at 16 kHz, before the final zero padding.
+    n16: u64
+    probs: Vec<f32>
+    keep: std.bytes.Bytes
+    out: std.bytes.Bytes
+}
+
+priv fn flush(mut r: Run) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if r.out.len() > 0 {
+        std.sys.Stdio.write_out(r.out.view_of())?
+        r.out.clear()
+    }
+}
+
+/// x seconds, rounded to the nearest millisecond (ties to even), with 3 decimals.
+priv fn push_seconds(mut b: std.bytes.Bytes, samples16: u64) {
+    let q = samples16 / 16
+    let rem = samples16 % 16
+    if rem > 8 || (rem == 8 && q % 2 == 1) { q += 1 }
+    b.push_u64(q / 1000)
+    b.push_byte('.')
+    let ms = q % 1000
+    if ms < 100 { b.push_byte('0') }
+    if ms < 10 { b.push_byte('0') }
+    b.push_u64(ms)
+}
+
+priv fn push_point(mut r: Run, samples16: u64) {
+    if r.args.seconds {
+        push_seconds(mut r.out, samples16)
+    } else {
+        r.out.push_u64(samples16 * r.step)
+    }
+}
+
+priv fn frame_done(mut r: Run, p: f32) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let m = r.args.mode
+    if m == .Probs {
+        r.out.push_str("$p\n")
+        if r.out.len() >= 65536 { flush(mut r)? }
+    } else if m == .Stream {
+        if r.events.push(p) is .Some(e) {
+            match e {
+                .Start(s) => {
+                    r.out.push_str("{\"start\": ")
+                    push_point(mut r, s)
+                }
+                .End(s) => {
+                    r.out.push_str("{\"end\": ")
+                    push_point(mut r, s)
+                }
+            }
+            r.out.push_str("}\n")
+            flush(mut r)?
+        }
+    } else {
+        r.probs.push(p)
+    }
+}
+
+priv fn push_sample(mut r: Run, x: f32, s: i64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    r.pcm[r.fill] = x
+    r.fill += 1
+    r.n16 += 1
+    if r.args.mode == .SpeechOnly { r.keep.push_u16_le((s + 65536).to_u64().to_u16()) }
+    if r.fill == 512 {
+        let p = r.vad.step(r.pcm)
+        r.fill = 0
+        frame_done(mut r, p)?
+    }
+}
+
+/// Feed whole sample frames from `b`; returns the number of bytes used.
+priv fn feed(mut r: Run, b: [u8], f: wav.Format, mut index: u64) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let block = 2 * f.channels
+    let at: u64 = 0
+    // Fast path: mono 16 kHz, a whole frame at a frame boundary goes straight to step_i16.
+    if f.channels == 1 && f.step == 1 {
+        while r.fill == 0 && at + 1024 <= b.len() {
+            let frame: [u8] = b[at..at + 1024]
+            if r.args.mode == .SpeechOnly { r.keep.push_bytes(frame) }
+            let p = r.vad.step_i16(frame)
+            r.n16 += 512
+            index += 512
+            at += 1024
+            frame_done(mut r, p)?
+        }
+    }
+    while at + block <= b.len() {
+        if index % f.step == 0 {
+            let sum: i64 = 0
+            for c in 0u64..f.channels {
+                let lo = b[at + 2 * c].to_u64()
+                let hi = b[at + 2 * c + 1].to_u64()
+                let u = lo | (hi << 8)
+                sum += if u >= 32768 { u.to_i64() - 65536 } else { u.to_i64() }
+            }
+            if f.channels == 1 {
+                push_sample(mut r, sum.to_f32() * 0.000030517578125, sum)?
+            } else {
+                let x = sum.to_f32() * 0.000030517578125 / f.channels.to_f32()
+                let s = sum / f.channels.to_i64()
+                push_sample(mut r, x, s)?
+            }
+        }
+        index += 1
+        at += block
+    }
+    at
+}
+
+priv fn bad_input(msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("silero: $msg")
+    2
+}
+
+priv fn write_segments(mut r: Run) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let segs = silero.segments(r.probs.view_of(), r.n16, r.args.opts)
+    if r.args.mode == .SpeechOnly {
+        let total: u64 = 0
+        for s in segs { total += 2 * (s.end - s.start) }
+        let h = std.bytes.Bytes.with_capacity(44 + total)
+        h.push_str("RIFF")
+        h.push_u32_le((36 + total).to_u32())
+        h.push_str("WAVEfmt ")
+        h.push_u32_le(16)
+        h.push_u16_le(1)
+        h.push_u16_le(1)
+        h.push_u32_le(16000)
+        h.push_u32_le(32000)
+        h.push_u16_le(2)
+        h.push_u16_le(16)
+        h.push_str("data")
+        h.push_u32_le(total.to_u32())
+        let k: [u8] = r.keep.view_of()
+        for s in segs { h.push_bytes(k[2 * s.start..2 * s.end]) }
+        std.sys.Stdio.write_out(h.view_of())?
+        return
+    }
+    r.out.push_byte('[')
+    for i in 0u64..segs.len() {
+        if i > 0 { r.out.push_str(", ") }
+        r.out.push_str("{\"start\": ")
+        push_point(mut r, segs[i].start)
+        r.out.push_str(", \"end\": ")
+        push_point(mut r, segs[i].end)
+        r.out.push_byte('}')
+    }
+    r.out.push_str("]\n")
+    flush(mut r)?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = parse_args(std.os.args())
+    if args.error.len() > 0 { return bad_input(args.error) }
+    if args.info.len() > 0 {
+        std.sys.Stdio.write_out(std.bytes.of_str(args.info))?
+        return 0
+    }
+    let r = Run {
+        args: args, vad: silero.Vad.new(), events: silero.Events.new(args.opts), step: 1,
+        pcm: [0.0; 512], fill: 0, n16: 0, probs: [], keep: std.bytes.Bytes.new(),
+        out: std.bytes.Bytes.with_capacity(65536),
+    }
+    let buf = std.bytes.Bytes.with_capacity(65536)
+    let eof = false
+    let fmt = wav.Format { channels: 1, rate: 16000, step: 1, data_at: 0, data_len: std.u64.MAX }
+    let any = false
+    if !r.args.raw {
+        // Read until the header is complete.
+        loop {
+            match wav.parse(buf.view_of(), eof) {
+                .Ok(f) => {
+                    fmt = f
+                    break
+                }
+                .Bad(msg) => { return bad_input(msg) }
+                .NeedMore => {
+                    if buf.len() > 2097152 { return bad_input("no WAV data chunk in the first 2 MB") }
+                    let got = std.sys.Stdio.read_in_max(mut buf, 4096)?
+                    if got == 0 { eof = true }
+                }
+            }
+        }
+        buf.consume(std.num.min(fmt.data_at, buf.len()))
+    }
+    r.step = fmt.step
+    let left = fmt.data_len
+    let index: u64 = 0
+    loop {
+        if buf.len() > left { buf.truncate(left) }
+        let used = feed(mut r, buf.view_of(), fmt, mut index)?
+        buf.consume(used)
+        if left != std.u64.MAX { left -= used }
+        if eof || left == 0 { break }
+        let got = std.sys.Stdio.read_in_max(mut buf, 4096)?
+        if got == 0 { eof = true }
+        any = any || got > 0
+    }
+    if r.args.raw && !any && r.n16 == 0 { return bad_input("no input on stdin. use: silero --raw < audio.pcm") }
+    // The last partial frame is padded with zeros, as the official code does.
+    if r.fill > 0 {
+        let real = r.n16
+        for i in r.fill..512 { r.pcm[i] = 0.0 }
+        r.fill = 0
+        let p = r.vad.step(r.pcm)
+        r.n16 = real
+        frame_done(mut r, p)?
+    }
+    if r.args.mode == .Segments || r.args.mode == .SpeechOnly {
+        write_segments(mut r)?
+    }
+    flush(mut r)?
+    0
+}

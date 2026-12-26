@@ -1,0 +1,104 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: 0.0.22
+
+jobs:
+  verify:
+    name: verify (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    # Blood's Windows support is experimental: a Windows failure does not fail the run.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-15, host: macos-arm64, experimental: false }
+          - { name: linux-x86_64, os: ubuntu-24.04, host: linux-x86_64, experimental: false }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, host: linux-arm64, experimental: false }
+          - { name: windows-x86_64, os: windows-2022, host: windows, experimental: true }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install Blood (verified archive)
+        if: matrix.host != 'windows'
+        run: |
+          set -eu
+          base="https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION"
+          archive="blood-$BLOOD_VERSION-${{ matrix.host }}.tar.gz"
+          curl -fsSL "$base/$archive" -o "$RUNNER_TEMP/$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o "$RUNNER_TEMP/SHA256SUMS.txt"
+          cd "$RUNNER_TEMP"
+          grep "  $archive\$" SHA256SUMS.txt > archive.sha256
+          if command -v sha256sum >/dev/null; then sha256sum -c archive.sha256; else shasum -a 256 -c archive.sha256; fi
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$archive" -C "$HOME/.local/blood"
+          "$HOME/.local/blood/blood" --version
+
+      - name: Install Blood (Windows, experimental)
+        if: matrix.host == 'windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile install.ps1
+          pwsh -File install.ps1 -Version $env:BLOOD_VERSION
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Linux needs Clang 16 or newer
+        if: runner.os == 'Linux'
+        run: clang --version
+
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: vendor/wheels
+          key: wheels-${{ hashFiles('tools/gate0.py') }}
+
+      - name: tools/verify.sh
+        env:
+          SILERO_SPEED: "0"
+        run: tools/verify.sh
+
+      - name: Save the probability hash
+        if: always()
+        run: |
+          mkdir -p hash
+          cp build/en_probs.sha256 "hash/${{ matrix.name }}.sha256" 2>/dev/null || echo "missing" > "hash/${{ matrix.name }}.sha256"
+          cat "hash/${{ matrix.name }}.sha256"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probs-hash-${{ matrix.name }}
+          path: hash/
+
+  same-bits:
+    # Hypothesis under test: the code uses no system math library, so the 1,875 probabilities of
+    # en.wav have the same bits on every platform.
+    needs: verify
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: probs-hash-*
+          merge-multiple: true
+          path: hash
+      - name: Compare the hashes
+        run: |
+          set -eu
+          for f in hash/*.sha256; do printf '%s  %s\n' "$(cat "$f")" "$(basename "$f" .sha256)"; done
+          n=$(grep -h -v missing hash/macos-arm64.sha256 hash/linux-x86_64.sha256 hash/linux-arm64.sha256 | sort -u | wc -l)
+          if [ "$n" -ne 1 ]; then echo "probabilities differ between macOS and Linux"; exit 1; fi
+          echo "macOS arm64, Linux x86-64 and Linux arm64 give the same bits"

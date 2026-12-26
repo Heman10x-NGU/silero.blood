@@ -1,0 +1,49 @@
+namespace dev.ts_fuzz
+
+// Fuzz driver for silero.segments. stdin: the case file that `tools/gate0.py fuzz` writes
+// (u32 count, then per case: u32 frames, u64 samples, f64 threshold, f64 neg_threshold (NaN means
+// none), u32 min_speech_ms, f64 max_speech_s, u32 min_silence_ms, u32 speech_pad_ms,
+// u32 min_silence_at_max_speech_ms, u8 use_max_poss_sil_at_max_speech, then frames f32).
+// stdout: one line per case, "start end start end ...".
+
+priv fn f64_of(mut r: std.bytes.Reader) -> f64 { std.f64.from_bits(r.u64_le() ?? 0) }
+
+priv fn u64_of32(mut r: std.bytes.Reader) -> u64 { (r.u32_le() ?? 0).to_u64() }
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let raw = std.sys.Stdio.read_all_bytes(4000000000)?
+    let r = std.bytes.Reader.new(raw.view_of())
+    let count = u64_of32(mut r)
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    for c in 0u64..count {
+        let frames = u64_of32(mut r)
+        let samples = r.u64_le() ?? 0
+        let threshold = f64_of(mut r)
+        let neg = f64_of(mut r)
+        let min_speech_ms = u64_of32(mut r)
+        let max_speech_s = f64_of(mut r)
+        let min_silence_ms = u64_of32(mut r)
+        let speech_pad_ms = u64_of32(mut r)
+        let min_sil_at_max = u64_of32(mut r)
+        let use_max = (r.u8() ?? 0) != 0
+        let probs: Vec<f32> = Vec.with_capacity(frames)
+        for i in 0u64..frames { probs.push(std.f32.from_bits(r.u32_le() ?? 0)) }
+        let neg_opt: Option<f64> = .None
+        if !std.f64.is_nan(neg) { neg_opt = .Some(neg) }
+        let o = silero.Options {
+            threshold: threshold, neg_threshold: neg_opt, min_speech_ms: min_speech_ms,
+            max_speech_s: max_speech_s, min_silence_ms: min_silence_ms, speech_pad_ms: speech_pad_ms,
+            min_silence_at_max_speech_ms: min_sil_at_max, use_max_poss_sil_at_max_speech: use_max,
+        }
+        let segs = silero.segments(probs.view_of(), samples, o)
+        for i in 0u64..segs.len() {
+            if i > 0 { out.push_byte(' ') }
+            out.push_u64(segs[i].start)
+            out.push_byte(' ')
+            out.push_u64(segs[i].end)
+        }
+        out.push_byte('\n')
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+    0
+}

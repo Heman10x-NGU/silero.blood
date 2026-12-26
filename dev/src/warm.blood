@@ -1,0 +1,57 @@
+namespace dev.warm
+
+// Warm timing of one stream. stdin: raw PCM16 little-endian mono 16 kHz (vendor/audio/en.pcm).
+// 1. 20 timed runs over the whole input in one process: best and median wall time.
+// 2. 10 more runs with a clock read around every step: per-frame p50, p99, p99.9 and maximum.
+// Prints one JSON line on stdout; the checksum keeps the work from being optimized away.
+
+priv fn run_once(bytes: [u8], frames: u64) -> f32 {
+    let v = silero.Vad.new()
+    let sum: f32 = 0.0
+    for f in 0u64..frames { sum += v.step_i16(bytes[f * 1024..(f + 1) * 1024]) }
+    sum
+}
+
+priv fn pct(sorted: Vec<u64>, num: u64, den: u64) -> u64 {
+    let i = (sorted.len() - 1) * num / den
+    sorted[i]
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let raw = std.sys.Stdio.read_all_bytes(4000000000)?
+    let bytes: [u8] = raw.view_of()
+    let frames = bytes.len() / 1024
+    if frames == 0 {
+        std.sys.Stdio.eprintln("warm: no input frames")
+        return 2
+    }
+    let check: f32 = run_once(bytes, frames)
+    let runs: Vec<u64> = []
+    for r in 0u64..20 {
+        let t0 = std.perf.now_ns()
+        check += run_once(bytes, frames)
+        runs.push(std.perf.now_ns() - t0)
+    }
+    let lat: Vec<u64> = Vec.with_capacity(frames * 10)
+    for r in 0u64..10 {
+        let v = silero.Vad.new()
+        for f in 0u64..frames {
+            let t0 = std.perf.now_ns()
+            check += v.step_i16(bytes[f * 1024..(f + 1) * 1024])
+            lat.push(std.perf.now_ns() - t0)
+        }
+    }
+    let order = runs.clone()
+    order.sort()
+    lat.sort()
+    let s = "{\"frames\": $frames, \"runs\": ${runs.len()}, \"best_ns\": ${order[0]}, \"median_ns\": ${pct(order, 1, 2)}"
+    s.push(", \"runs_ns\": [")
+    for i in 0u64..runs.len() {
+        if i > 0 { s.push(", ") }
+        s.push("${runs[i]}")
+    }
+    s.push("], \"latency_frames\": ${lat.len()}, \"p50_ns\": ${pct(lat, 1, 2)}, \"p99_ns\": ${pct(lat, 99, 100)}")
+    s.push(", \"p999_ns\": ${pct(lat, 999, 1000)}, \"max_ns\": ${lat[lat.len() - 1]}, \"checksum\": $check}\n")
+    std.sys.Stdio.write_out(std.bytes.of_str(s))?
+    0
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "silero"
+    caps: []
+    batches: [
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["silero/src/*_tests.blood"] }
+        Batch { name: "silero", include: ["silero/src/*.blood"] }
+    ]
+}

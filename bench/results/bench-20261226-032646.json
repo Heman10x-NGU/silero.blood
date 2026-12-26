@@ -1,0 +1,240 @@
+{
+  "meta": {
+    "date": "2026-12-26T03:26:46+05:30",
+    "chip": "Apple M4",
+    "cores": 10,
+    "os": "Darwin 27.2.1",
+    "blood": "blood 0.0.22 (#609f4152, store vintage #97d9c993)",
+    "python": "3.12.13",
+    "torch": "2.5.1",
+    "onnxruntime": "1.32.0",
+    "numpy": "2.5.5",
+    "model": "v6.3",
+    "model_sha256": {
+      "silero_vad.jit": "07b3e9d41c520f59db3ca3f38fb944eb87e641bc3108ba14254f062b3fd9b24a",
+      "silero_vad.onnx": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+      "silero_vad_16k_sequence.onnx": "b8918bcf4e9e13870dd43a6eda22ab4faaa0afcb22b9c7cd6bc85900d30cffca"
+    },
+    "binary_sha256": "6a65fe5ef2c4cdcd16e451a7251ac0315bdcf499befc4aac8bd56027976482bd",
+    "command": "python bench/run_bench.py --max-wait 540",
+    "phases": [
+      {
+        "phase": "footprint",
+        "load_1m": 2.96,
+        "quiet": true
+      },
+      {
+        "phase": "cold: 20 new processes per engine, interleaved",
+        "load_1m": 2.96,
+        "quiet": true
+      },
+      {
+        "phase": "warm round 1 of 2: 20 timed passes + 18,750 timed frames per engine, interleaved",
+        "load_1m": 2.95,
+        "quiet": true
+      },
+      {
+        "phase": "warm round 2 of 2: 20 timed passes + 18,750 timed frames per engine, interleaved",
+        "load_1m": 2.88,
+        "quiet": true
+      },
+      {
+        "phase": "16 streams x 60 s at 1 thread",
+        "load_1m": 2.75,
+        "quiet": true
+      },
+      {
+        "phase": "16 streams x 60 s at 10 threads",
+        "load_1m": 2.51,
+        "quiet": true
+      }
+    ],
+    "valid": true,
+    "parity": [
+      "worst difference on frames that meet the strict gate: 9.92e-06 (gate 1e-5)",
+      "worst difference overall: 8.34e-05",
+      "ENGINE SPLIT: en_div200: 116 of 375 frames miss the strict gate; on all of them ORT and JIT are at least 9.95e-06 apart (max 8.54e-05), ours is within 3.76e-06 of the nearer engine and lies between the two",
+      "PASS"
+    ]
+  },
+  "results": {
+    "blood": {
+      "footprint_bytes": 1176131,
+      "cold_best_s": 0.026886624997132458,
+      "cold_median_s": 0.027474896000057925,
+      "cold_runs_s": [
+        0.02870325000549201,
+        0.02743120900413487,
+        0.027114416006952524,
+        0.026886624997132458,
+        0.02717570798995439,
+        0.026944458004436456,
+        0.027536249996046536,
+        0.027154082999913953,
+        0.02734116699139122,
+        0.027118583995616063,
+        0.027359707994037308,
+        0.027094000004581176,
+        0.028207000010297634,
+        0.028047208994394168,
+        0.027622458001133054,
+        0.028186083000036888,
+        0.02797100000316277,
+        0.02779904199996963,
+        0.027699375001247972,
+        0.027518582995980978
+      ],
+      "peak_rss_bytes": 5947392,
+      "warm_best_ms": 20.478084,
+      "warm_median_ms": 20.7251665,
+      "latency_frames": 37500,
+      "p50_us": 10.9585,
+      "p99_us": 13.5005,
+      "p999_us": 17.458,
+      "max_us": 26.25,
+      "mean_frame_us": 10.9216448,
+      "streams16_t1_ms": 326.238083,
+      "streams16_t1_layout": "1 pool threads",
+      "streams16_t10_ms": 63.598958,
+      "streams16_t10_layout": "10 pool threads"
+    },
+    "torch": {
+      "footprint_bytes": 286360385,
+      "cold_best_s": 0.6699109170003794,
+      "cold_median_s": 0.6845062704960583,
+      "cold_runs_s": [
+        0.674906458996702,
+        0.6699109170003794,
+        0.6838839580013882,
+        0.6769760000024689,
+        0.6819320000067819,
+        0.6817443339969032,
+        0.6822136249975301,
+        0.6798429999907967,
+        0.6851285829907283,
+        0.6793549579888349,
+        0.6782136249967152,
+        0.6868707909889054,
+        0.8015932920097839,
+        0.7224599170003785,
+        0.7045718750014203,
+        0.7100364580110181,
+        0.7100411669962341,
+        0.7048571659979643,
+        0.6996541660046205,
+        0.6872112499986542
+      ],
+      "peak_rss_bytes": 216875008,
+      "warm_best_ms": 131.263916,
+      "warm_median_ms": 133.822708,
+      "latency_frames": 37500,
+      "p50_us": 70.604,
+      "p99_us": 81.229,
+      "p999_us": 93.41243750000311,
+      "max_us": 306.25,
+      "mean_frame_us": 71.09638712,
+      "streams16_t1_ms": 2141.1985,
+      "streams16_t1_layout": "sessions",
+      "streams16_t1_by_layout_ms": {
+        "batch": 5585.56475,
+        "sessions": 2141.1985
+      },
+      "streams16_t10_ms": 844.454625,
+      "streams16_t10_layout": "sessions",
+      "streams16_t10_by_layout_ms": {
+        "batch": 6299.017292,
+        "sessions": 844.454625
+      }
+    },
+    "ort": {
+      "footprint_bytes": 85487187,
+      "cold_best_s": 0.18403250000847038,
+      "cold_median_s": 0.18683604149555322,
+      "cold_runs_s": [
+        0.18591941600607242,
+        0.18573974999890197,
+        0.18403250000847038,
+        0.18663866599672474,
+        0.1846434170001885,
+        0.1854507500102045,
+        0.1840856249909848,
+        0.18748970900196582,
+        0.18468145799124613,
+        0.18604029100970365,
+        0.1845192080072593,
+        0.1934786659985548,
+        0.19199387499247678,
+        0.1948934999963967,
+        0.19017016599536873,
+        0.19034116600232664,
+        0.19142704100522678,
+        0.21483487500518095,
+        0.19085499999346212,
+        0.1870334169943817
+      ],
+      "peak_rss_bytes": 75448320,
+      "warm_best_ms": 117.190375,
+      "warm_median_ms": 118.1759585,
+      "latency_frames": 37500,
+      "p50_us": 62.1875,
+      "p99_us": 70.7085,
+      "p999_us": 75.89093750000119,
+      "max_us": 108.458,
+      "mean_frame_us": 62.76442688,
+      "streams16_t1_ms": 1374.218791,
+      "streams16_t1_layout": "batch",
+      "streams16_t1_by_layout_ms": {
+        "batch": 1374.218791,
+        "sessions": 1880.629625
+      },
+      "streams16_t10_ms": 651.004166,
+      "streams16_t10_layout": "sessions",
+      "streams16_t10_by_layout_ms": {
+        "batch": 1386.57375,
+        "sessions": 651.004166
+      }
+    },
+    "seq": {
+      "footprint_bytes": 84529248,
+      "cold_best_s": 0.15118816700123716,
+      "cold_median_s": 0.15266522899764823,
+      "cold_runs_s": [
+        0.15118816700123716,
+        0.15234862500801682,
+        0.15167195899994113,
+        0.15151795800193213,
+        0.1513168749952456,
+        0.1518637499975739,
+        0.15220995800336823,
+        0.15294554199499544,
+        0.15233550000994,
+        0.15242304099956527,
+        0.1524516249919543,
+        0.1544922090106411,
+        0.15452133399958257,
+        0.15397508299793117,
+        0.1530270829971414,
+        0.15345762499782722,
+        0.15364404200227,
+        0.15607512499263976,
+        0.15697933301271405,
+        0.15287883300334215
+      ],
+      "peak_rss_bytes": 89505792,
+      "warm_best_ms": 86.057375,
+      "warm_median_ms": 86.4034165,
+      "latency_frames": 37500,
+      "mean_frame_us": 46.04151002666667,
+      "streams16_t1_ms": 1381.952291,
+      "streams16_t1_layout": "sessions",
+      "streams16_t1_by_layout_ms": {
+        "sessions": 1381.952291
+      },
+      "streams16_t10_ms": 272.080458,
+      "streams16_t10_layout": "sessions",
+      "streams16_t10_by_layout_ms": {
+        "sessions": 272.080458
+      }
+    }
+  }
+}

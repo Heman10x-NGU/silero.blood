@@ -1,0 +1,35 @@
+namespace dev.streams
+
+// 16 independent streams of the same audio, one Vad each, sharing the read-only weights.
+// stdin: raw PCM16 little-endian mono 16 kHz. The pool size comes from BLOOD_THREADS.
+// Prints one JSON line: best and median wall time of 10 repetitions.
+
+priv fn run(mut v: silero.Vad, bytes: [u8]) -> f32 {
+    let sum: f32 = 0.0
+    for f in 0u64..bytes.len() / 1024 { sum += v.step_i16(bytes[f * 1024..(f + 1) * 1024]) }
+    sum
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let raw = std.sys.Stdio.read_all_bytes(4000000000)?
+    let bytes: [u8] = raw.view_of()
+    let times: Vec<u64> = []
+    let check: f32 = 0.0
+    for rep in 0u64..10 {
+        let vs: Vec<silero.Vad> = [silero.Vad.new() for i in 0u64..16]
+        let t0 = std.perf.now_ns()
+        provide { std.tasks.PoolTasks } {
+            std.tasks.par_for_chunks_mut(mut vs, 1, { _i, mut c => {
+                let _ = run(mut c[0], bytes)
+            } })
+        }
+        times.push(std.perf.now_ns() - t0)
+        let z: [f32; 512] = [0.0; 512]
+        check += vs[0].step(z)
+    }
+    let width = provide { std.tasks.PoolTasks } { std.tasks.Tasks.width() }
+    times.sort()
+    let s = "{\"streams\": 16, \"threads\": $width, \"best_ns\": ${times[0]}, \"median_ns\": ${times[5]}, \"checksum\": $check}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(s))?
+    0
+}

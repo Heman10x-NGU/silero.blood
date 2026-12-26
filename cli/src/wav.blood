@@ -1,0 +1,89 @@
+namespace cli.wav
+
+/// What the CLI needs from a WAV header.
+@derive(Copy, Eq)
+pub struct Format {
+    pub channels: u64
+    pub rate: u64
+    /// Keep every `step`-th sample: rate / 16000.
+    pub step: u64
+    /// Byte offset of the first sample.
+    pub data_at: u64
+    /// Bytes of samples, or std.u64.MAX for "read to the end".
+    pub data_len: u64
+}
+
+/// The result of reading the start of the input.
+pub enum Header {
+    /// The header is not complete yet: read more bytes.
+    NeedMore
+    Bad(str)
+    Ok(Format)
+}
+
+pub const CONVERT: str = "convert it with: ffmpeg -i INPUT -ar 16000 -ac 1 -c:a pcm_s16le -f wav - | silero"
+
+priv fn u16_at(b: [u8], at: u64) -> u64 { b[at].to_u64() | (b[at + 1].to_u64() << 8) }
+
+priv fn u32_at(b: [u8], at: u64) -> u64 { u16_at(b, at) | (u16_at(b, at + 2) << 16) }
+
+priv fn tag_at(b: [u8], at: u64, tag: str) -> bool {
+    for i in 0u64..4 {
+        if b[at + i] != tag.byte(i) { return false }
+    }
+    true
+}
+
+/// Headers larger than this without a data chunk are refused.
+const MAX_HEADER: u64 = 1048576
+
+/// Read a RIFF/WAVE header from the first bytes of the input. `eof` says no more bytes will come.
+pub fn parse(b: [u8], eof: bool) -> Header {
+    if b.len() < 12 {
+        if !eof { return .NeedMore }
+        if b.len() == 0 { return .Bad("no input on stdin. use: silero < file.wav") }
+        if b.len() < 4 || !tag_at(b, 0, "RIFF") { return .Bad(not_wav()) }
+        return .Bad("the WAV header is cut off")
+    }
+    if !tag_at(b, 0, "RIFF") || !tag_at(b, 8, "WAVE") { return .Bad(not_wav()) }
+    let at: u64 = 12
+    let fmt: Option<Format> = .None
+    loop {
+        if at + 8 > b.len() {
+            if eof { return .Bad("the WAV header is cut off") }
+            if at > MAX_HEADER { return .Bad("no data chunk in the first 1 MB of the WAV file") }
+            return .NeedMore
+        }
+        let size = u32_at(b, at + 4)
+        if tag_at(b, at, "fmt ") {
+            if size < 16 { return .Bad("the WAV fmt chunk is too short") }
+            if at + 8 + size > b.len() {
+                if eof { return .Bad("the WAV header is cut off") }
+                return .NeedMore
+            }
+            let f = at + 8
+            let code = u16_at(b, f)
+            let channels = u16_at(b, f + 2)
+            let rate = u32_at(b, f + 4)
+            let bits = u16_at(b, f + 14)
+            let pcm = code == 1 || (code == 65534 && size >= 26 && u16_at(b, f + 24) == 1)
+            if !pcm { return .Bad("only PCM WAV is supported (format code $code); $CONVERT") }
+            if bits != 16 { return .Bad("only 16-bit samples are supported (got $bits-bit); $CONVERT") }
+            if channels == 0 { return .Bad("the WAV header says 0 channels") }
+            if rate == 0 || rate % 16000 != 0 {
+                return .Bad("sample rate $rate Hz is not supported: use 16000 Hz or a multiple of it; $CONVERT")
+            }
+            fmt = .Some(Format { channels: channels, rate: rate, step: rate / 16000, data_at: 0, data_len: 0 })
+        } else if tag_at(b, at, "data") {
+            let .Some(f) = fmt else { return .Bad("the WAV data chunk comes before the fmt chunk") }
+            // ffmpeg writes 0 or 0xFFFFFFFF when it pipes: read to the end.
+            let len = if size == 0 || size == 4294967295 { std.u64.MAX } else { size }
+            return .Ok(Format { data_at: at + 8, data_len: len, ..f })
+        }
+        at += 8 + size + (size & 1)
+    }
+}
+
+priv fn not_wav() -> str {
+    "input is not a WAV file (no RIFF header). For headerless 16 kHz mono PCM16 use --raw; otherwise $CONVERT"
+}

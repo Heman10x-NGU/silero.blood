@@ -1,0 +1,5 @@
+Package {
+    name: "dev"
+    caps: [.Stdio, .Scheduler]
+    deps: [Dep { name: "silero", caps: [] }]
+}
